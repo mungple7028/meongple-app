@@ -1256,7 +1256,7 @@ window.M = (function () {
 
   function expiryInfo(dog) {
     if (!dog || !dog.ticketExpires || (dog.tickets || 0) <= 0) return null;
-    const today = todayISO();
+    const today = todayKey();
     const diff = Math.round((new Date(dog.ticketExpires + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000);
     if (diff < 0) return { text: '만료', cls: 'exp-over', daysLeft: diff, date: dog.ticketExpires };
     if (diff === 0) return { text: 'D-day', cls: 'exp-soon', daysLeft: 0, date: dog.ticketExpires };

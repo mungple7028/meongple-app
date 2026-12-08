@@ -565,6 +565,24 @@ textarea.input{height:auto;min-height:72px;padding:11px 12px;line-height:1.55;re
 .log .dot{width:5px;height:5px;border-radius:50%;background:var(--rose);flex:0 0 auto}
 .log.minus .dot{background:#C9BEB6}
 .log .when{margin-left:auto;color:var(--muted);font-weight:400;font-size:10.5px}
+/* ---------- 재결제 안내 문자 ---------- */
+.renew-cta{
+  display:flex;align-items:center;gap:10px;width:100%;margin-top:12px;padding:11px 13px;
+  background:#fff;border:1px solid var(--line);border-radius:13px;text-align:left;
+}
+.renew-cta.urgent{background:linear-gradient(180deg,#FDF1F4 0%,#FEF9FA 100%);border-color:#F2D3DA}
+.renew-cta:active{transform:scale(.995);background:var(--beige)}
+.renew-cta .ico{font-size:17px;line-height:1}
+.renew-cta .txt{flex:1;min-width:0}
+.renew-cta .txt b{display:block;font-size:12.5px;font-weight:600;letter-spacing:-.02em;color:var(--ink)}
+.renew-cta.urgent .txt b{color:#A8445A}
+.renew-cta .txt span{display:block;font-size:10px;font-weight:400;color:var(--muted);margin-top:2px;letter-spacing:0}
+.renew-cta .go{font-size:11.5px;font-weight:700;color:var(--rose-deep);white-space:nowrap}
+.wk-sms{
+  flex:0 0 auto;border:1px solid #F2D3DA;border-radius:7px;background:var(--blush);
+  padding:1px 4px;font-size:9.5px;line-height:1.35;letter-spacing:0;
+}
+.wk-sms:active{transform:scale(.93)}
 
 /* ---------- 횟수권 상세 내역 (차감 · 충전) ---------- */
 .tkh-open{
@@ -1014,6 +1032,9 @@ window.M = (function () {
     // 등원 / 하원 문자 문구 — 설정에서 자유롭게 바꿀 수 있다.
     smsInTemplate: '[web발신]\n[멍플] {강아지} 오늘 등원했습니다 🐾 (남은 횟수권: {남은횟수}회)',
     smsOutTemplate: '[web발신]\n[멍플] {강아지} 오늘 즐겁게 놀고 하원했습니다 🐾',
+    // 재결제 안내 문자 — 잔여 0회(모두 소진) / 1회 이상(소진 임박) 두 가지 문구
+    smsRenew0Template: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 모두 소진되어 재결제 안내드려요!\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
+    smsRenewLowTemplate: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 {남은횟수}회 남았어요! (만료일: {만료일})\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
     autoOpenSms: false,      // 등원/하원 처리 직후 문자앱을 바로 열지
     lowTicketWarn: 3,        // 잔여 n회 이하 알림 기준
     // 클라우드(Supabase) — 세 폰이 같은 명단·일정을 쓰도록 배포본에 기본값을 넣어둔다.
@@ -1379,6 +1400,8 @@ window.M = (function () {
 
   function removeDog(id) {
     state.dogs = state.dogs.filter((d) => d.id !== id);
+    // 직접 지운 고객은 명단이 줄어도 서버 저장을 막지 않는다(명시적 삭제 예외)
+    state.meta.allowShrinkPush = nowISO();
     persist();
   }
 
@@ -1468,6 +1491,7 @@ window.M = (function () {
       '강아지': dog.name || '우리 아이',
       '보호자': dog.guardian || '보호자',
       '남은횟수': String(dog.tickets),
+      '만료일': dog.ticketExpires ? String(dog.ticketExpires).replace(/-/g, '.') : '미설정',
       '매장': state.settings.storeName || '멍플',
       '전화': state.settings.phone || ''
     };
@@ -1481,6 +1505,19 @@ window.M = (function () {
   function smsBody(dog, kind) {
     const tpl = kind === 'out' ? state.settings.smsOutTemplate : state.settings.smsInTemplate;
     return withWebTag(fillTemplate(tpl, smsVars(dog)));
+  }
+
+  /* 재결제 안내 — 잔여 0회면 'zero', 1회 이상이면 'low'(소진 임박) 문구 */
+  function renewKind(dog) {
+    return (Math.round(Number(dog && dog.tickets) || 0) <= 0) ? 'zero' : 'low';
+  }
+  function renewBody(dog) {
+    const s = state.settings;
+    const tpl = renewKind(dog) === 'zero' ? s.smsRenew0Template : s.smsRenewLowTemplate;
+    let body = fillTemplate(tpl, smsVars(dog));
+    // 유효기간을 안 넣어 둔 원생은 '(만료일: ...)' 조각을 지워 문구가 어색하지 않게 한다
+    if (!dog.ticketExpires) body = body.replace(/\s*\(만료일:\s*(미설정)?\)/g, '');
+    return withWebTag(body);
   }
 
   function smsHref(phone, body) {
@@ -1523,13 +1560,17 @@ window.M = (function () {
     opts = opts || {};
     const seq = ++sheetSeq;
     const host = $('#sheet-host');
-    const body = $('#sheet-body');
+    const prev = $('#sheet-body');
+    // 이전 시트의 클릭 리스너가 남아 새 시트의 클릭을 가로채지 않도록 본문 노드를 새로 만든다
+    // (같은 노드에 innerHTML만 갈아끼우면 예전 시트의 data-act 핸들러가 같이 동작한다)
+    const body = prev.cloneNode(false);
+    prev.replaceWith(body);
     body.innerHTML = html;
     host.hidden = false;
     sheetOnClose = opts.onClose || null;
     requestAnimationFrame(() => host.classList.add('in'));
     const close = () => {
-      host.classList.remove('in');
+      if (seq === sheetSeq) host.classList.remove('in');
       setTimeout(() => {
         if (seq !== sheetSeq) return;      // 그 사이 새 시트가 열렸으면 건드리지 않는다
         host.hidden = true; body.innerHTML = '';
@@ -1624,6 +1665,8 @@ window.M = (function () {
       const c = cfg();
       // 최신 서버 데이터와 예약/동의서 안전 병합 (기기 간 덮어쓰기 방지)
       let srvDogs = null;   // 서버 명단 수 — null 이면 '확인하지 못함'
+      let srvData = null;   // 서버 본(명단 복구용)
+      let srvAt = '';
       try {
         const pullRes = await fetch(c.url + '/rest/v1/meongple_state?id=eq.main&select=data,updated_at', { headers: headers(), cache: 'no-store' });
         if (pullRes.ok) {
@@ -1631,6 +1674,8 @@ window.M = (function () {
           if (!rows.length) srvDogs = 0;                    // 서버에 아직 본이 없는 상태
           if (rows.length && rows[0].data) {
             const rData = rows[0].data;
+            srvData = rData;
+            srvAt = rows[0].updated_at || '';
             srvDogs = Array.isArray(rData.dogs) ? rData.dogs.length : 0;
             if (Array.isArray(rData.bookings) && rData.bookings.length) {
               state.bookings = state.bookings || [];
@@ -1666,6 +1711,9 @@ window.M = (function () {
       const localDogs = Array.isArray(state.dogs) ? state.dogs.length : 0;
       const allowEmptyPush = !!state.meta.allowEmptyPush &&
         (Date.now() - (Date.parse(state.meta.allowEmptyPush) || 0) < 10 * 60 * 1000);  // '모든 데이터 초기화' 직후 10분만 허용
+      // 방금 이 기기에서 직접 지운 고객이 있으면 줄어든 명단도 허용(명시적 삭제 예외)
+      const allowShrinkPush = !!state.meta.allowShrinkPush &&
+        (Date.now() - (Date.parse(state.meta.allowShrinkPush) || 0) < 10 * 60 * 1000);
 
       if (srvDogs === null) {
         if (localDogs === 0 && state.meta.freshSeed) return { ok: false, skipped: true, guard: 'fresh' };  // 첫 실행: 클라우드 로드가 먼저
@@ -1680,6 +1728,12 @@ window.M = (function () {
         if (localDogs < Math.floor(srvDogs / 2)) {
           guardWarn('이 기기 명단이 ' + localDogs + '마리로 줄어 있어 서버 저장을 멈췄어요. (서버 ' + srvDogs + '마리 보호)');
           return { ok: false, guard: 'shrunk', error: '명단이 ' + localDogs + '마리로 줄어 저장을 멈췄어요 (서버 ' + srvDogs + '마리 보호)' };
+        }
+        // 옛 기기의 명단이 5마리 넘게 적으면 그대로 덮어쓰지 않고 서버 명단을 다시 불러온다
+        if (localDogs < srvDogs - 5 && !allowShrinkPush) {
+          guardWarn('이 기기 명단이 ' + localDogs + '마리로 줄어 있어 서버 저장을 멈췄어요. 서버의 최신 명단(' + srvDogs + '마리)을 다시 불러옵니다');
+          if (srvData) applyRemote(srvData, srvAt);
+          return { ok: false, guard: 'shrunk-gap', reloaded: !!srvData, error: '명단이 ' + localDogs + '마리로 줄어 저장을 멈췄어요 (서버 ' + srvDogs + '마리 보호)' };
         }
       }
       cloudLoaded = true;
@@ -1703,6 +1757,7 @@ window.M = (function () {
         if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 160));
         state.meta.lastSync = nowISO();
         if (state.meta.allowEmptyPush) { delete state.meta.allowEmptyPush; }  // 초기화 업로드 1회만 허용
+        if (state.meta.allowShrinkPush) { delete state.meta.allowShrinkPush; }  // 직접 삭제 허용도 1회만
         clearMissing();
         try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
         return { ok: true };
@@ -1808,7 +1863,7 @@ window.M = (function () {
     // 유틸
     $, $$, esc, uid, nowISO, todayKey, dayKey, fmtTime, fmtDate, fmtDateShort, fmtWhen, weekdayKR,
     addMonthsISO, expiryInfo,
-    phoneDigits, phonePretty, debounce, vibrate, copyText, fillTemplate, josa,
+    phoneDigits, phonePretty, debounce, vibrate, copyText, fillTemplate, josa, smsVars, renewKind, renewBody,
     // 데이터
     init, reload, persist, emit, onChange, dogById, addDog, updateDog, removeDog,
     todayIn, todayOut, statusOf, checkIn, checkOut, charge, undoTicket,
@@ -2293,6 +2348,7 @@ window.M = (function () {
             '<b>' + esc(dog.name || '(이름 없음)') + '</b>' +
           '</button>' +
           '<button class="wk-tk ' + tc + '" type="button" data-action="history" title="횟수권 차감·충전 내역" aria-label="' + esc(tkLabel) + '">' + dog.tickets + '</button>' +
+          (tc && dog.phone ? '<button class="wk-sms" type="button" data-action="renew" title="재결제 안내 문자" aria-label="' + esc(dog.name + ' 재결제 안내 문자 보내기') + '">📩</button>' : '') +
           (exp ? '<span class="exp-badge ' + exp.cls + '">' + esc(exp.text) + '</span>' : '') +
         '</div>' +
         days.map((day) => weekCell(dog, day)).join('') +
@@ -2397,6 +2453,7 @@ window.M = (function () {
       else if (action === 'detail') openDetail(dog);
       else if (action === 'history') openTicketHistory(dog);
       else if (action === 'sendlink') openSendLink(dog);
+      else if (action === 'renew') openRenewalSms(dog);
     });
   }
 
@@ -2522,6 +2579,9 @@ window.M = (function () {
           : '<button class="btn btn--ghost" data-act="nolink" style="flex:1.4">연락처 없음</button>') +
       '</div>' +
       '<div class="sheet-actions" style="margin-top:8px">' +
+        (Math.round(Number(dog.tickets) || 0) <= (M.settings.lowTicketWarn || 3)
+          ? '<button class="btn btn--soft btn--sm" data-act="renew" style="flex:1.2">📩 재결제 안내</button>'
+          : '') +
         '<button class="btn btn--ghost btn--sm" data-act="undo" style="flex:1">실행 취소</button>' +
         '<button class="btn btn--ghost btn--sm" data-act="close" style="flex:1">닫기</button>' +
       '</div>' +
@@ -2533,6 +2593,7 @@ window.M = (function () {
       if (!b) return;
       const a = b.dataset.act;
       if (a === 'sms') launchSms(dog, kind);
+      if (a === 'renew') { sheet.close(); setTimeout(() => openRenewalSms(M.dogById(dog.id) || dog), 240); }
       if (a === 'copy') {
         const ok = await M.copyText(body);
         M.toast(ok ? '문구를 복사했어요' : '복사가 안 돼요. 길게 눌러 선택해 주세요.', { tone: ok ? 'ok' : 'warn' });
@@ -2637,6 +2698,21 @@ window.M = (function () {
     }).join('') || '<p class="mini">기록이 없어요.</p>';
 
     const st = M.statusOf(dog);
+    const renewLowWarn = (typeof M.settings.lowTicketWarn === 'number') ? M.settings.lowTicketWarn : 3;
+    const renewTk = Math.round(Number(dog.tickets) || 0);
+    const renewLow = renewTk <= renewLowWarn;
+    const renewHtml = '' +
+      '<button class="renew-cta' + (renewLow ? ' urgent' : '') + '" type="button" data-act="renew">' +
+        '<span class="ico">📩</span>' +
+        '<span class="txt"><b>재결제 안내 문자</b><span>' +
+          (renewTk <= 0
+            ? '횟수권 0회 · 재결제 안내 문구를 바로 보내요'
+            : renewLow
+              ? '잔여 ' + renewTk + '회 · 소진 임박 안내 문구를 바로 보내요'
+              : '횟수권 재결제를 안내하는 문자를 만들어요') +
+        '</span></span>' +
+        '<span class="go">' + (dog.phone ? '문자 ›' : '연락처 없음') + '</span>' +
+      '</button>';
     const html = '' +
       '<h3>' + (dog.emoji || '🐶') + ' ' + esc(dog.name) + '</h3>' +
       '<p class="sheet-desc">' + esc(dog.breed || '품종 미입력') + ' · ' + esc(st.label) + '</p>' +
@@ -2649,6 +2725,7 @@ window.M = (function () {
         '<dt>잔여 횟수권</dt><dd>' + dog.tickets + '회' + (dog.ticketExpires ? ' (유효기간 ' + esc(dog.ticketExpires) + ')' : '') + '</dd>' +
       '</dl>' +
       (dog.note ? '<div class="dog-note" style="margin-top:12px">' + esc(dog.note) + '</div>' : '') +
+      renewHtml +
       '<button class="tkh-open" type="button" data-act="history">' +
         '<span class="ico">🎫</span>' +
         '<span class="txt"><b>횟수권 상세 내역</b><span>충전·등원 차감을 날짜별로 봅니다</span></span>' +
@@ -2671,6 +2748,10 @@ window.M = (function () {
       const b = ev.target.closest('[data-act]');
       if (!b) return;
       if (b.dataset.act === 'close') sheet.close();
+      if (b.dataset.act === 'renew') {
+        if (!dog.phone) { openRenewalSms(dog); return; }   // 연락처 없으면 안내 토스트만 (상세창은 그대로)
+        sheet.close(); setTimeout(() => openRenewalSms(dog), 240);
+      }
       if (b.dataset.act === 'edit') { sheet.close(); M.openDogEditor(dog); }
       if (b.dataset.act === 'history') { sheet.close(); setTimeout(() => openTicketHistory(dog), 240); }
       if (b.dataset.act === 'charge') { sheet.close(); setTimeout(() => openCharge(dog), 250); }
@@ -2716,6 +2797,59 @@ window.M = (function () {
         window.location.href = M.smsHref(dog.phone, msg);
       }
       if (b.dataset.act === 'close') sheet.close();
+    });
+  }
+
+  /* ---------------- 재결제 안내 문자 ---------------- */
+  function launchRenewSms(dog) {
+    if (!dog.phone) { M.toast(dog.name + ' 보호자 연락처가 없어 문자를 열 수 없어요', { tone: 'warn' }); return; }
+    const body = M.renewBody(dog);
+    M.copyText(body);
+    try {
+      window.location.href = M.smsHref(dog.phone, body);
+    } catch (e) {
+      M.toast('문자앱을 열 수 없어요. 문구를 복사했으니 붙여넣어 주세요.', { tone: 'warn' });
+    }
+  }
+
+  function openRenewalSms(dog) {
+    if (!dog.phone) {
+      M.toast(dog.name + ' 보호자 연락처가 없어요. 수정에서 연락처를 먼저 넣어주세요', { tone: 'warn', duration: 5000 });
+      return;
+    }
+    const live = M.dogById(dog.id) || dog;
+    const tk = Math.round(Number(live.tickets) || 0);
+    const zero = tk <= 0;
+    const body = M.renewBody(live);
+    const html = '' +
+      '<h3>📩 ' + esc(live.name) + ' 재결제 안내</h3>' +
+      '<p class="sheet-desc">' +
+        (zero
+          ? '횟수권이 모두 소진됐어요 (0회)'
+          : '잔여 ' + tk + '회' + (live.ticketExpires ? ' · 만료일 ' + esc(String(live.ticketExpires).replace(/-/g, '.')) : ' · 만료일 미설정')) +
+      '</p>' +
+      '<div class="bubble">' + esc(body) + '</div>' +
+      '<div class="bubble-meta"><span>받는 번호</span><b>' + esc(M.phonePretty(live.phone)) + '</b></div>' +
+      '<div class="sheet-actions">' +
+        '<button class="btn btn--ghost" data-act="copy">문구 복사</button>' +
+        '<button class="btn btn--primary" data-act="sms" style="flex:1.4">📩 문자 보내기</button>' +
+      '</div>' +
+      '<div class="sheet-actions" style="margin-top:8px">' +
+        '<button class="btn btn--ghost btn--sm" data-act="close" style="flex:1">닫기</button>' +
+      '</div>' +
+      '<p class="mini" style="text-align:center">문자앱이 열리면 그대로 전송만 눌러주세요 (요금 0원, 내 폰 문자요금제 사용)</p>';
+
+    const sheet = M.openSheet(html);
+    sheet.body.addEventListener('click', async (ev) => {
+      const b = ev.target.closest('[data-act]');
+      if (!b) return;
+      const a = b.dataset.act;
+      if (a === 'sms') launchRenewSms(live);
+      if (a === 'copy') {
+        const ok = await M.copyText(body);
+        M.toast(ok ? '문구를 복사했어요' : '복사가 안 돼요. 길게 눌러 선택해 주세요.', { tone: ok ? 'ok' : 'warn' });
+      }
+      if (a === 'close') sheet.close();
     });
   }
 
@@ -4947,11 +5081,11 @@ window.M = (function () {
   ].join('\n');
 
   function tplPreview(tpl, kind) {
-    const dog = M.dogs[0] || { name: '두부', tickets: 7 };
-    return M.fillTemplate(tpl, {
-      '강아지': dog.name, '보호자': dog.guardian || '보호자',
-      '남은횟수': String(dog.tickets), '매장': M.settings.storeName || '멍플', '전화': M.settings.phone || ''
-    });
+    const base = M.dogs[0] || { name: '두부', tickets: 7 };
+    let dog = base;
+    if (kind === 'renew0') dog = Object.assign({}, base, { tickets: 0, ticketExpires: '' });
+    if (kind === 'renew') dog = Object.assign({}, base, { tickets: 1, ticketExpires: base.ticketExpires || M.addMonthsISO(M.todayKey(), 1) });
+    return M.fillTemplate(tpl, M.smsVars(dog));
   }
 
   function render() {
@@ -4982,7 +5116,13 @@ window.M = (function () {
         '<div class="field"><label>하원 문자 <span style="color:var(--muted);font-weight:600">(횟수 차감 없음)</span></label>' +
           '<textarea class="input" data-set="smsOutTemplate" style="min-height:66px">' + esc(s.smsOutTemplate) + '</textarea></div>' +
         '<div class="bubble" id="tpl-out" style="font-size:12px">' + esc(tplPreview(s.smsOutTemplate, 'out')) + '</div>' +
-        '<p class="mini">쓸 수 있는 말: <b>{강아지}</b> <b>{보호자}</b> <b>{남은횟수}</b> <b>{매장}</b> <b>{전화}</b></p>' +
+        '<div class="field" style="margin-top:14px"><label>재결제 안내 문자 <span style="color:var(--muted);font-weight:600">(0회·모두 소진)</span></label>' +
+          '<textarea class="input" data-set="smsRenew0Template" style="min-height:86px">' + esc(s.smsRenew0Template) + '</textarea></div>' +
+        '<div class="bubble" id="tpl-renew0" style="font-size:12px;margin-bottom:14px">' + esc(tplPreview(s.smsRenew0Template, 'renew0')) + '</div>' +
+        '<div class="field"><label>재결제 안내 문자 <span style="color:var(--muted);font-weight:600">(잔여 소진 임박)</span></label>' +
+          '<textarea class="input" data-set="smsRenewLowTemplate" style="min-height:86px">' + esc(s.smsRenewLowTemplate) + '</textarea></div>' +
+        '<div class="bubble" id="tpl-renewlow" style="font-size:12px">' + esc(tplPreview(s.smsRenewLowTemplate, 'renew')) + '</div>' +
+        '<p class="mini">쓸 수 있는 말: <b>{강아지}</b> <b>{보호자}</b> <b>{남은횟수}</b> <b>{만료일}</b> <b>{매장}</b> <b>{전화}</b><br>재결제 안내는 원생 상세창의 <b>📩 재결제 안내 문자</b> 버튼에서 나가요. 잔여 0회면 위(0회), 1회 이상이면 아래(소진 임박) 문구가 쓰입니다.</p>' +
         '<div class="set-row" style="margin-top:6px">' +
           '<div class="lab"><b>처리하자마자 문자앱 열기</b><span>끄면 결과창에서 "문자 보내기"를 눌렀을 때만 열립니다.</span></div>' +
           '<button class="switch ' + (s.autoOpenSms ? 'on' : '') + '" data-toggle="autoOpenSms" aria-label="자동 문자"></button>' +
@@ -5032,7 +5172,7 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.1 (클라우드 안전 저장)</dd>' +
+          '<dt>버전</dt><dd>1.2 (재결제 안내 문자·명단 보호)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +
           '<dt>동의서</dt><dd>' + M.consents.length + '건</dd>' +
@@ -5062,6 +5202,8 @@ window.M = (function () {
       // 문자 문구는 입력하는 동안 미리보기만 바로 갱신
       if (key === 'smsInTemplate') { const b = $('#tpl-in', el); if (b) b.textContent = tplPreview(v, 'in'); }
       if (key === 'smsOutTemplate') { const b = $('#tpl-out', el); if (b) b.textContent = tplPreview(v, 'out'); }
+      if (key === 'smsRenew0Template') { const b = $('#tpl-renew0', el); if (b) b.textContent = tplPreview(v, 'renew0'); }
+      if (key === 'smsRenewLowTemplate') { const b = $('#tpl-renewlow', el); if (b) b.textContent = tplPreview(v, 'renew'); }
     });
 
     el.addEventListener('change', (ev) => {
@@ -5093,6 +5235,8 @@ window.M = (function () {
       if (act === 'reset-tpl') {
         M.settings.smsInTemplate = M.DEFAULT_SETTINGS.smsInTemplate;
         M.settings.smsOutTemplate = M.DEFAULT_SETTINGS.smsOutTemplate;
+        M.settings.smsRenew0Template = M.DEFAULT_SETTINGS.smsRenew0Template;
+        M.settings.smsRenewLowTemplate = M.DEFAULT_SETTINGS.smsRenewLowTemplate;
         M.persist(); render(); M.toast('기본 문구로 되돌렸어요');
       }
       if (act === 'export-csv') M.exportCustomersCSV();

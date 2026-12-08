@@ -1032,16 +1032,35 @@ window.M = (function () {
     // 등원 / 하원 문자 문구 — 설정에서 자유롭게 바꿀 수 있다.
     smsInTemplate: '[web발신]\n[멍플] {강아지} 오늘 등원했습니다 🐾 (남은 횟수권: {남은횟수}회)',
     smsOutTemplate: '[web발신]\n[멍플] {강아지} 오늘 즐겁게 놀고 하원했습니다 🐾',
-    // 재결제 안내 문자 — 잔여 0회(모두 소진) / 1회 이상(소진 임박) 두 가지 문구
-    smsRenew0Template: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 모두 소진되어 재결제 안내드려요!\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
-    smsRenewLowTemplate: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 {남은횟수}회 남았어요! (만료일: {만료일})\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
+    // 재결제 안내 문자 — 잔여 0회(모두 소진) / 1~2회(소진 임박) 두 가지 문구
+    smsRenew0Template: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 모두 소진되어 출석체크가 되지 않아 재결제 안내드려요!\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
+    smsRenewLowTemplate: '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 {남은횟수}회 남아 결제 시기가 다가오고 있어 미리 안내드려요! (만료일: {만료일})\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛',
     autoOpenSms: false,      // 등원/하원 처리 직후 문자앱을 바로 열지
-    lowTicketWarn: 3,        // 잔여 n회 이하 알림 기준
+    lowTicketWarn: 2,        // 잔여 n회 이하 알림 기준 (2회 이하 = 소진 임박)
+    settingsRev: 2,          // 설정 기본값 개정 번호 — 옛 기본값으로 저장된 값만 한 번 새 기본값으로 맞춘다
     // 클라우드(Supabase) — 세 폰이 같은 명단·일정을 쓰도록 배포본에 기본값을 넣어둔다.
     // publishable 키는 브라우저에 공개해도 되는 공개 키(anon에 해당)다.
     supabaseUrl: 'https://ptpboiiykpwnqyargojq.supabase.co',
     supabaseKey: 'sb_publishable_aksoeGzEm7vS5okzkqoEdQ_yesxfpW9'
   };
+
+  /* 설정 개정 — 옛 기본값 그대로 저장돼 있던 항목만 새 기본값으로 바꾼다.
+     (원장님이 직접 고친 값은 건드리지 않는다. 개정 번호가 같으면 다시 손대지 않는다.) */
+  const SETTINGS_REV = 2;
+  const LEGACY_RENEW0_V1 = '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 모두 소진되어 재결제 안내드려요!\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛';
+  const LEGACY_RENEWLOW_V1 = '[{매장} 애견유치원] 안녕하세요 보호자님 🐾\n{강아지} 유치원 횟수권이 {남은횟수}회 남았어요! (만료일: {만료일})\n편하신 시간에 재결제(카카오뱅크 3333-28-1129419 혹은 카드결제는 별도 요청) 부탁드려요 💛';
+
+  function migrateSettings(s, storedRev) {
+    if (!s || typeof s !== 'object') return s;
+    // 개정 번호는 '저장돼 있던 값'을 봐야 한다(병합 뒤에는 기본값의 번호가 들어 있어 항상 최신으로 보임)
+    if (Number(storedRev) >= SETTINGS_REV) return s;
+    // 2026-12-08 원장님 요청: 잔여 알림·재결제 안내 기준을 3회 → 2회로
+    if (s.lowTicketWarn === 3) s.lowTicketWarn = DEFAULT_SETTINGS.lowTicketWarn;
+    if (String(s.smsRenew0Template || '').trim() === LEGACY_RENEW0_V1) s.smsRenew0Template = DEFAULT_SETTINGS.smsRenew0Template;
+    if (String(s.smsRenewLowTemplate || '').trim() === LEGACY_RENEWLOW_V1) s.smsRenewLowTemplate = DEFAULT_SETTINGS.smsRenewLowTemplate;
+    s.settingsRev = SETTINGS_REV;
+    return s;
+  }
 
   const DEFAULT_DOG_EMOJI = ['🐶', '🐕', '🐩', '🦮', '🐕‍🦺', '🐾'];
 
@@ -1154,7 +1173,7 @@ window.M = (function () {
 
   function normalize(s) {
     if (!s || typeof s !== 'object') return blank();
-    s.settings = Object.assign({}, DEFAULT_SETTINGS, s.settings || {});
+    s.settings = migrateSettings(Object.assign({}, DEFAULT_SETTINGS, s.settings || {}), (s.settings || {}).settingsRev);
     s.dogs = Array.isArray(s.dogs) ? s.dogs : [];
     s.consents = Array.isArray(s.consents) ? s.consents : [];
     s.bookings = Array.isArray(s.bookings) ? s.bookings : [];
@@ -1507,7 +1526,7 @@ window.M = (function () {
     return withWebTag(fillTemplate(tpl, smsVars(dog)));
   }
 
-  /* 재결제 안내 — 잔여 0회면 'zero', 1회 이상이면 'low'(소진 임박) 문구 */
+  /* 재결제 안내 — 잔여 0회면 'zero'(모두 소진), 1회 이상이면 'low'(소진 임박) 문구 */
   function renewKind(dog) {
     return (Math.round(Number(dog && dog.tickets) || 0) <= 0) ? 'zero' : 'low';
   }
@@ -1610,7 +1629,7 @@ window.M = (function () {
     delete meta.freshSeed;
     state = normalize({
       v: VERSION,
-      settings: Object.assign({}, DEFAULT_SETTINGS, data.settings || {}),
+      settings: data.settings || {},   // 기본값 병합은 normalize가 한다(개정 판단이 저장돼 있던 값 기준이 되도록)
       dogs: data.dogs,
       consents: Array.isArray(data.consents) ? data.consents : [],
       bookings: Array.isArray(data.bookings) ? data.bookings : [],
@@ -1840,7 +1859,7 @@ window.M = (function () {
   function importJSON(text) {
     const data = JSON.parse(text);
     if (!data || !Array.isArray(data.dogs)) throw new Error('백업 파일 형식이 아니에요');
-    state.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
+    state.settings = Object.assign({}, data.settings || {});   // 기본값 병합·개정은 normalize가 한다
     state.dogs = data.dogs.map((d) => Object.assign({ log: [], tickets: 0 }, d));
     state.consents = Array.isArray(data.consents) ? data.consents : [];
     if (Array.isArray(data.bookings)) state.bookings = data.bookings.map((b) => Object.assign({}, b));
@@ -2230,7 +2249,7 @@ window.M = (function () {
     return { key: 'in', ins, outs, label: '등원 ' + M.fmtTime(lastIn.at) };
   }
 
-  const ticketCls = (d) => (d.tickets <= 0 ? 'zero' : d.tickets <= (M.settings.lowTicketWarn || 3) ? 'low' : '');
+  const ticketCls = (d) => (d.tickets <= 0 ? 'zero' : d.tickets <= (M.settings.lowTicketWarn || 2) ? 'low' : '');
 
   function searchDogs(q) {
     const needle = String(q || '').trim().toLowerCase();
@@ -2265,7 +2284,7 @@ window.M = (function () {
     const pinned = pinnedDogs();
     const f = M.ui.dogFilter;
     let list = pinned;
-    if (f === 'low') list = pinned.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 3));
+    if (f === 'low') list = pinned.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 2));
     if (f === 'today') list = pinned.filter((d) => M.todayIn(d).length > 0);
 
     const weekN = pinned.reduce((n, d) => n + days.filter((day) => {
@@ -2273,12 +2292,12 @@ window.M = (function () {
       return st && st.ins.length;
     }).length, 0);
     const todayN = pinned.filter((d) => M.todayIn(d).length > 0).length;
-    const lowN = pinned.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 3)).length;
+    const lowN = pinned.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 2)).length;
 
     return '' +
       '<div class="pills" style="margin-top:14px">' +
         '<button class="pill ' + (f === 'all' ? 'on' : '') + '" data-filter="all">출석부 <b>' + pinned.length + '</b></button>' +
-        '<button class="pill ' + (f === 'low' ? 'on' : '') + '" data-filter="low">잔여 ' + (M.settings.lowTicketWarn || 3) + '회↓ <b>' + lowN + '</b></button>' +
+        '<button class="pill ' + (f === 'low' ? 'on' : '') + '" data-filter="low">잔여 ' + (M.settings.lowTicketWarn || 2) + '회↓ <b>' + lowN + '</b></button>' +
         '<button class="pill ' + (f === 'today' ? 'on' : '') + '" data-filter="today">오늘 출석 <b>' + todayN + '</b></button>' +
       '</div>' +
       '<div class="wk-card">' +
@@ -2579,7 +2598,7 @@ window.M = (function () {
           : '<button class="btn btn--ghost" data-act="nolink" style="flex:1.4">연락처 없음</button>') +
       '</div>' +
       '<div class="sheet-actions" style="margin-top:8px">' +
-        (Math.round(Number(dog.tickets) || 0) <= (M.settings.lowTicketWarn || 3)
+        (Math.round(Number(dog.tickets) || 0) <= (M.settings.lowTicketWarn || 2)
           ? '<button class="btn btn--soft btn--sm" data-act="renew" style="flex:1.2">📩 재결제 안내</button>'
           : '') +
         '<button class="btn btn--ghost btn--sm" data-act="undo" style="flex:1">실행 취소</button>' +
@@ -2698,7 +2717,7 @@ window.M = (function () {
     }).join('') || '<p class="mini">기록이 없어요.</p>';
 
     const st = M.statusOf(dog);
-    const renewLowWarn = (typeof M.settings.lowTicketWarn === 'number') ? M.settings.lowTicketWarn : 3;
+    const renewLowWarn = (typeof M.settings.lowTicketWarn === 'number') ? M.settings.lowTicketWarn : 2;
     const renewTk = Math.round(Number(dog.tickets) || 0);
     const renewLow = renewTk <= renewLowWarn;
     const renewHtml = '' +
@@ -4671,7 +4690,7 @@ window.M = (function () {
         '<span class="av">' + (d.emoji || '🐶') + '</span>' +
         '<span class="nm"><b>' + esc(d.name || '(이름 없음)') + (d.sample ? ' <span class="chip" style="background:#F1EEE4;color:#9A9F92">샘플</span>' : '') + '</b>' +
           '<span>' + esc(d.guardian || '-') + (d.phone ? ' · ' + esc(M.phonePretty(d.phone)) : '') + (exp ? ' · <i class="exp-badge ' + exp.cls + '">' + esc(exp.text) + '</i>' : '') + '</span></span>' +
-        '<span class="tk ' + (d.tickets <= 0 ? 'zero' : d.tickets <= (M.settings.lowTicketWarn || 3) ? 'low' : '') + '"><b>' + d.tickets + '</b><span>남음</span></span>' +
+        '<span class="tk ' + (d.tickets <= 0 ? 'zero' : d.tickets <= (M.settings.lowTicketWarn || 2) ? 'low' : '') + '"><b>' + d.tickets + '</b><span>남음</span></span>' +
       '</button>';
   }
 
@@ -5122,13 +5141,13 @@ window.M = (function () {
         '<div class="field"><label>재결제 안내 문자 <span style="color:var(--muted);font-weight:600">(잔여 소진 임박)</span></label>' +
           '<textarea class="input" data-set="smsRenewLowTemplate" style="min-height:86px">' + esc(s.smsRenewLowTemplate) + '</textarea></div>' +
         '<div class="bubble" id="tpl-renewlow" style="font-size:12px">' + esc(tplPreview(s.smsRenewLowTemplate, 'renew')) + '</div>' +
-        '<p class="mini">쓸 수 있는 말: <b>{강아지}</b> <b>{보호자}</b> <b>{남은횟수}</b> <b>{만료일}</b> <b>{매장}</b> <b>{전화}</b><br>재결제 안내는 원생 상세창의 <b>📩 재결제 안내 문자</b> 버튼에서 나가요. 잔여 0회면 위(0회), 1회 이상이면 아래(소진 임박) 문구가 쓰입니다.</p>' +
+        '<p class="mini">쓸 수 있는 말: <b>{강아지}</b> <b>{보호자}</b> <b>{남은횟수}</b> <b>{만료일}</b> <b>{매장}</b> <b>{전화}</b><br>재결제 안내는 원생 상세창의 <b>📩 재결제 안내 문자</b> 버튼에서 나가요. 잔여 0회면 위(0회), ' + (Number(s.lowTicketWarn) || 2) + '회 이하면 아래(소진 임박) 문구가 쓰입니다.</p>' +
         '<div class="set-row" style="margin-top:6px">' +
           '<div class="lab"><b>처리하자마자 문자앱 열기</b><span>끄면 결과창에서 "문자 보내기"를 눌렀을 때만 열립니다.</span></div>' +
           '<button class="switch ' + (s.autoOpenSms ? 'on' : '') + '" data-toggle="autoOpenSms" aria-label="자동 문자"></button>' +
         '</div>' +
         '<div class="set-row" style="border-bottom:0">' +
-          '<div class="lab"><b>잔여 알림 기준</b><span>이 횟수 이하면 목록에서 핑크색으로 표시합니다.</span></div>' +
+          '<div class="lab"><b>잔여 알림 기준</b><span>이 횟수 이하면 목록에서 핑크색으로 표시하고 📩 재결제 안내를 띄웁니다. (기본 2회)</span></div>' +
           '<input class="input" data-set="lowTicketWarn" type="number" min="0" max="30" value="' + s.lowTicketWarn + '" style="width:74px;text-align:center">' +
         '</div>' +
         '<button class="btn btn--ghost btn--sm" data-act="reset-tpl" style="width:100%;margin-top:6px">기본 문구로 되돌리기</button>' +
@@ -5172,7 +5191,7 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.2 (재결제 안내 문자·명단 보호)</dd>' +
+          '<dt>버전</dt><dd>1.3 (재결제 문구·2회 이하 기준)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +
           '<dt>동의서</dt><dd>' + M.consents.length + '건</dd>' +
@@ -5342,7 +5361,7 @@ window.M = (function () {
     const all = M.dogs;
     const inN = all.filter((d) => M.todayIn(d).length > 0).length;
     const outN = all.filter((d) => M.todayOut(d).length > 0).length;
-    const lowN = all.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 3)).length;
+    const lowN = all.filter((d) => d.tickets <= (M.settings.lowTicketWarn || 2)).length;
     const now = new Date();
 
     if (M.ui.tab === 'attendance') {
@@ -5356,7 +5375,7 @@ window.M = (function () {
         '<div class="hd-stats">' +
           '<div class="hd-stat ok"><b>' + inN + '</b><span>오늘 등원</span></div>' +
           '<div class="hd-stat"><b>' + outN + '</b><span>오늘 하원</span></div>' +
-          '<div class="hd-stat warn"><b>' + lowN + '</b><span>잔여 ' + (M.settings.lowTicketWarn || 3) + '회↓</span></div>' +
+          '<div class="hd-stat warn"><b>' + lowN + '</b><span>잔여 ' + (M.settings.lowTicketWarn || 2) + '회↓</span></div>' +
           '<div class="hd-stat"><b>' + all.length + '</b><span>전체 원생</span></div>' +
         '</div>';
     } else if (M.ui.tab === 'hotel') {

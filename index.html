@@ -1021,7 +1021,7 @@ window.M = (function () {
   'use strict';
 
   const KEY = 'meongple.v1';
-  const VERSION = 1;
+  const VERSION = 1.5;   // 1.5 (등원 날짜 수정) — 저장 payload의 v 표식
 
   const DEFAULT_SETTINGS = {
     storeName: '멍플',
@@ -1183,6 +1183,8 @@ window.M = (function () {
     s.consents = Array.isArray(s.consents) ? s.consents : [];
     s.bookings = Array.isArray(s.bookings) ? s.bookings : [];
     s.meta = Object.assign({ createdAt: nowISO(), updatedAt: nowISO(), seeded: false }, s.meta || {});
+    // 지운 기록 id 목록 — 다른 기기의 옛 로그가 병합(applyRemote)에서 되살아나지 않게 한다
+    if (!Array.isArray(s.meta.deletedLogs)) s.meta.deletedLogs = [];
     s.dogs.forEach((d) => {
       d.id = d.id || uid('dog');
       d.log = Array.isArray(d.log) ? d.log : [];
@@ -1399,9 +1401,66 @@ window.M = (function () {
       dog.tickets -= entry.n;
       if ('prevExpires' in entry) dog.ticketExpires = entry.prevExpires || '';
     }
+    markDeletedLog(entry);
     dog.log.splice(i, 1);
     persist();
     return true;
+  }
+
+  /* 지운 기록의 id를 남겨 둔다(최근 7일).
+     서버에 아직 안 올라간 삭제가 다른 기기의 병합으로 되살아나는 것을 막는다. */
+  function markDeletedLog(entry) {
+    if (!entry || !entry.id) return;
+    if (!state.meta) state.meta = {};
+    state.meta.deletedLogs = trimDeletedLogs((state.meta.deletedLogs || []).concat([
+      { id: entry.id, at: nowISO() }   // at = 삭제한 시각(7일 지나면 버린다)
+    ]));
+  }
+
+  /* 삭제 표시 정리 — id로 합치고(최신 삭제 시각), 최근 7일치만 남긴다. 항목은 {id, at} 두 필드만. */
+  function trimDeletedLogs(list) {
+    const byId = new Map();
+    (Array.isArray(list) ? list : []).forEach((t) => {
+      if (!t || !t.id) return;
+      const at = isFinite(Date.parse(t.at || '')) ? t.at : nowISO();
+      const prev = byId.get(t.id);
+      if (!prev || (Date.parse(at) || 0) >= (Date.parse(prev.at) || 0)) byId.set(t.id, { id: t.id, at });
+    });
+    const cut = Date.now() - 7 * 86400000;
+    return Array.from(byId.values()).filter((t) => {
+      const ms = Date.parse(t.at);
+      return isFinite(ms) ? ms >= cut : false;
+    }).slice(-300);
+  }
+
+  /* 서버가 알려준 삭제 표시를 이 기기에도 합친다(다른 기기에서 지운 기록도 되살리지 않게). */
+  function mergeDeletedLogs(list) {
+    if (!state.meta) state.meta = {};
+    if (Array.isArray(list) && list.length) {
+      state.meta.deletedLogs = trimDeletedLogs((state.meta.deletedLogs || []).concat(list));
+    } else if (!Array.isArray(state.meta.deletedLogs)) {
+      state.meta.deletedLogs = [];
+    }
+    return new Set((state.meta.deletedLogs || []).map((t) => t && t.id).filter(Boolean));
+  }
+
+  /* 서버 본에 남아 있는 '지운 기록'을 도려내고 그 효과만큼 tickets을 되돌린다. */
+  function dropTombstonedLogs(dogs, tomb) {
+    if (!tomb || !tomb.size) return 0;
+    let dropped = 0;
+    (Array.isArray(dogs) ? dogs : []).forEach((rd) => {
+      if (!rd || !Array.isArray(rd.log) || !rd.log.length) return;
+      const keep = [];
+      rd.log.forEach((e) => {
+        if (!e || !e.id || !tomb.has(e.id)) { keep.push(e); return; }
+        const n = Math.round(Number(e.n) || 0);
+        if (e.type === 'in') rd.tickets = Math.round(Number(rd.tickets) || 0) + (Math.abs(n) || 1);
+        else if (e.type === 'charge') rd.tickets = Math.round(Number(rd.tickets) || 0) - n;
+        dropped += 1;
+      });
+      if (keep.length !== rd.log.length) rd.log = keep;
+    });
+    return dropped;
   }
 
   function addDog(data) {
@@ -1639,14 +1698,51 @@ window.M = (function () {
    * - 로컬 저장만 하고 push 예약은 하지 않는다(되올리기 반사 방지)
    * - 받은 시점의 서버 updated_at 을 meta.lastPulledAt 에 적어 둔다
    */
+  /**
+   * 이 기기에만 있던 로그(아직 못 올린 등원·충전)를 서버 본에 합친다.
+   * - 기준은 log 항목 id — 서버 dog의 log id에 없는 로컬 항목만 합친다.
+   * - 삭제 표시(meta.deletedLogs)에 있는 id는 합치지 않는다(되살아나기 방지).
+   * - 합친 만큼 그 dog의 tickets을 보정한다(in -1, charge +n, out 0).
+   * - 서버 dog의 목록·다른 필드·consents·bookings는 그대로 둔다.
+   */
+  function mergeLocalLogs(dogs, tombSet) {
+    const localDogs = (state && Array.isArray(state.dogs)) ? state.dogs : [];
+    const localById = new Map(localDogs.map((d) => [d && d.id, d]));
+    const tomb = tombSet || new Set(((state.meta && state.meta.deletedLogs) || []).map((t) => t && t.id).filter(Boolean));
+    let merged = 0;
+    (Array.isArray(dogs) ? dogs : []).forEach((rd) => {
+      if (!rd || !rd.id) return;
+      const ld = localById.get(rd.id);
+      if (!ld || !Array.isArray(ld.log) || !ld.log.length) return;
+      const have = new Set((Array.isArray(rd.log) ? rd.log : []).map((e) => e && e.id).filter(Boolean));
+      const extra = ld.log.filter((e) => e && e.id && !have.has(e.id) && !tomb.has(e.id));
+      if (!extra.length) return;
+      rd.log = Array.isArray(rd.log) ? rd.log.slice() : [];
+      extra.forEach((e) => {
+        const n = Math.round(Number(e.n) || 0);
+        rd.log.push(Object.assign({}, e));
+        if (e.type === 'in') rd.tickets = Math.round(Number(rd.tickets) || 0) - (Math.abs(n) || 1);
+        else if (e.type === 'charge') rd.tickets = Math.round(Number(rd.tickets) || 0) + n;
+        merged += 1;
+      });
+      rd.log.sort((a, b) => new Date(a.at) - new Date(b.at));
+    });
+    return merged;
+  }
+
   function applyRemote(data, updatedAt) {
     if (!data || typeof data !== 'object') return false;
     if (!Array.isArray(data.dogs) || !data.dogs.length) return false;   // 빈 클라우드로 로컬 명단을 지우지 않는다
     cloudLoaded = true;
     cloudDogCount = data.dogs.length;
+    // 다른 기기에서 지운 기록(삭제 표시)을 먼저 합친다 — 되살아나지 않게
+    const tomb = mergeDeletedLogs(data.deletedLogs);
+    dropTombstonedLogs(data.dogs, tomb);
+    const mergedLogs = mergeLocalLogs(data.dogs, tomb);   // 아직 못 올린 로컬 기록은 버리지 않는다
     const meta = Object.assign({}, state.meta, { seeded: true });
-    if (updatedAt) { meta.lastPulledAt = updatedAt; meta.updatedAt = updatedAt; }
+    if (updatedAt) { meta.lastPulledAt = updatedAt; meta.updatedAt = updatedAt; meta.lastServerAt = updatedAt; }
     delete meta.freshSeed;
+    if (mergedLogs) meta.updatedAt = nowISO();   // 병합분이 다음 pushState에서 올라가도록 unpushed로 둔다
     state = normalize({
       v: VERSION,
       settings: data.settings || {},   // 기본값 병합은 normalize가 한다(개정 판단이 저장돼 있던 값 기준이 되도록)
@@ -1656,6 +1752,7 @@ window.M = (function () {
       meta
     });
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+    if (mergedLogs) toast('이 기기에만 있던 기록 ' + mergedLogs + '건을 서버에 합쳤어요', { tone: 'ok', duration: 5000 });
     emit();
     return true;
   }
@@ -1689,6 +1786,18 @@ window.M = (function () {
       try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
     }
 
+    // 마지막으로 확인한 서버 updated_at (내가 올린 값 포함) — 값이 같으면 서버가 그대로라는 뜻
+    function lastKnownServerAt() {
+      const m = state.meta || {};
+      return m.lastServerAt || m.lastPulledAt || m.lastSync || '';
+    }
+    function sameStamp(a, b) {
+      if (!a || !b) return false;
+      const ta = Date.parse(a), tb = Date.parse(b);
+      if (isFinite(ta) && isFinite(tb)) return ta === tb;
+      return String(a) === String(b);
+    }
+
     function headers(extra) {
       const c = cfg();
       return Object.assign({
@@ -1706,6 +1815,28 @@ window.M = (function () {
       let srvDogs = null;   // 서버 명단 수 — null 이면 '확인하지 못함'
       let srvData = null;   // 서버 본(명단 복구용)
       let srvAt = '';
+
+      // ① 전체 본(약 1.2MB)을 받기 전에 서버 updated_at 한 줄만 확인한다.
+      //    내가 마지막으로 본 값 그대로이고 서버 명단 수도 알고 있으면 병합 조회를 건너뛴다.
+      let stamp = null;
+      try {
+        const stRes = await fetch(c.url + '/rest/v1/meongple_state?id=eq.main&select=updated_at', { headers: headers(), cache: 'no-store' });
+        if (stRes.ok) {
+          const rows = await stRes.json();
+          stamp = { empty: !rows.length, updatedAt: rows.length ? (rows[0].updated_at || '') : '' };
+          clearMissing();
+        }
+      } catch (stErr) { stamp = null; }
+      if (stamp) {
+        if (stamp.empty) { srvDogs = 0; srvAt = ''; }
+        else if (cloudDogCount !== null && stamp.updatedAt && sameStamp(stamp.updatedAt, lastKnownServerAt())) {
+          srvDogs = cloudDogCount;    // 서버가 내가 본 그대로 — 병합 조회 생략
+          srvAt = stamp.updatedAt;
+        }
+      }
+
+      // ② 값이 바뀌었거나 확인 실패 — 기존처럼 전체 본을 받아 병합한다
+      if (srvDogs === null) {
       try {
         const pullRes = await fetch(c.url + '/rest/v1/meongple_state?id=eq.main&select=data,updated_at', { headers: headers(), cache: 'no-store' });
         if (pullRes.ok) {
@@ -1740,9 +1871,13 @@ window.M = (function () {
                 }
               });
             }
+            if (Array.isArray(rData.deletedLogs) && rData.deletedLogs.length) {
+              state.meta.deletedLogs = trimDeletedLogs((state.meta.deletedLogs || []).concat(rData.deletedLogs));
+            }
           }
         }
       } catch (mergeErr) { console.warn('서버 상태 병합 확인', mergeErr); }
+      }   // srvDogs === null (전체 병합 조회) 끝
 
       /* ---------- 데이터 보호 안전장치 ----------
          클라우드 본을 확인하지 못했거나(오프라인·키 오류), 이 기기의 명단이 비었거나 크게 줄어든
@@ -1783,7 +1918,8 @@ window.M = (function () {
         data: {
           settings: state.settings, dogs: state.dogs,
           consents: state.consents.filter((x) => !x.localOnly),
-          bookings: state.bookings
+          bookings: state.bookings,
+          deletedLogs: state.meta.deletedLogs || []   // 지운 기록 표시 — 다른 기기가 되살리지 않게 같이 올린다
         },
         updated_at: nowISO()
       };
@@ -1795,6 +1931,8 @@ window.M = (function () {
         });
         if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 160));
         state.meta.lastSync = nowISO();
+        state.meta.lastServerAt = payload.updated_at;   // 서버가 가지는 updated_at = 내가 보낸 값
+        cloudDogCount = Array.isArray(state.dogs) ? state.dogs.length : 0;
         if (state.meta.allowEmptyPush) { delete state.meta.allowEmptyPush; }  // 초기화 업로드 1회만 허용
         if (state.meta.allowShrinkPush) { delete state.meta.allowShrinkPush; }  // 직접 삭제 허용도 1회만
         clearMissing();
@@ -1859,12 +1997,45 @@ window.M = (function () {
     }
 
     const schedulePush = debounce(() => {
-      if (pushHold) return;   // 첫 클라우드 로드 전 — 빈 명단을 올리지 않는다(로드 후 20초 자동 동기화가 이어받는다)
-      if (on() && !blocked()) pushState();
-    }, 1200);
+      if (pushHold) return;   // 첫 클라우드 로드 전 — 빈 명단을 올리지 않는다(로드 후 3초 자동 동기화가 이어받는다)
+      if (!on() || blocked()) return;
+      // 이미 올라간 상태면 또 올리지 않는다(직전 pushNow와 겹치지 않게)
+      if ((Date.parse(state.meta.lastSync || '') || 0) >= (Date.parse(state.meta.updatedAt || '') || 0)) return;
+      pushNow();
+    }, 250);   // 1.2초 → 0.25초: 저장 후 바로 서버로 올린다
+
+    /* 저장을 즉시 당긴다. 이미 올리는 중이면 끝난 뒤 한 번 더(연속 탭에 push가 몰리지 않게) */
+    let pushInFlight = null, pushQueued = false;
+    function pushNow() {
+      if (!on()) return Promise.resolve({ ok: false, skipped: true });
+      if (pushInFlight) { pushQueued = true; return pushInFlight; }
+      const run = () => {
+        pushInFlight = null;
+        if (pushQueued) { pushQueued = false; return pushNow(); }
+        return null;
+      };
+      pushInFlight = Promise.resolve(pushState()).then((r) => { run(); return r; }, (e) => { run(); throw e; });
+      return pushInFlight;
+    }
     function releasePushHold() { pushHold = false; }
 
-    return { on, cfg, blocked, pushState, pullState, pushConsent, listConsents, schedulePush,
+    // updated_at 한 줄만 받는 경량 확인 — 전체 본(약 1.2MB)은 바뀐 게 확인될 때만 받는다.
+    async function serverStamp() {
+      if (!on()) return { ok: false, skipped: true };
+      const c = cfg();
+      try {
+        const res = await fetch(c.url + '/rest/v1/meongple_state?id=eq.main&select=updated_at', { headers: headers(), cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const rows = await res.json();
+        clearMissing();
+        return { ok: true, empty: !rows.length, updatedAt: rows.length ? (rows[0].updated_at || '') : '' };
+      } catch (e) {
+        if (missingTable(e.message)) markMissing(e.message);
+        return { ok: false, error: e.message };
+      }
+    }
+
+    return { on, cfg, blocked, pushState, pushNow, serverStamp, pullState, pushConsent, listConsents, schedulePush,
       cloudReady: () => cloudLoaded, cloudDogs: () => cloudDogCount, releasePushHold };
   })();
 
@@ -2526,6 +2697,153 @@ window.M = (function () {
     });
   }
 
+  /* ---------------- 기록 날짜·시간 수정 ---------------- */
+  // 횟수(등원·하원·충전·기록 수정)가 바뀐 직후 서버로 바로 올린다. 진행 중이면 끝난 뒤 한 번만 더.
+  function pushNow() { try { if (M.sync.on()) M.sync.pushNow(); } catch (e) {} }
+  function localDateValue(iso) {
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? M.todayKey() : M.dayKey(d);
+  }
+  function localTimeValue(iso) {
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '00:00' : M.p2(d.getHours()) + ':' + M.p2(d.getMinutes());
+  }
+  // 날짜·시간 입력값 → 로컬 시각 ISO. 앱의 dayKey·fmtTime이 로컬 시간 기준이라 같은 규칙을 쓴다.
+  function pickLocalISO(dateVal, timeVal) {
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateVal || '').trim());
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(String(timeVal || '').trim());
+    if (!dm || !tm) return null;
+    const y = Number(dm[1]), mo = Number(dm[2]), da = Number(dm[3]);
+    const hh = Number(tm[1]), mi = Number(tm[2]);
+    if (hh > 23 || mi > 59) return null;
+    const d = new Date(y, mo - 1, da, hh, mi, 0, 0);
+    // 2월 30일처럼 넘치는 날짜는 Date가 다음 달로 넘겨 버리므로 되짚어 확인한다
+    if (isNaN(d.getTime()) || d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) return null;
+    return d.toISOString();
+  }
+
+  function openLogEdit(dog, entryId) {
+    const entry = (dog.log || []).find((e) => e.id === entryId);
+    if (!entry) { M.toast('기록을 찾지 못했어요', { tone: 'warn' }); return; }
+    const n = Math.round(Number(entry.n) || 0);
+    const what = entry.type === 'in' ? '등원 차감 (' + (n || -1) + ')'
+      : entry.type === 'charge' ? '횟수권 충전 (+' + n + ')'
+      : entry.type === 'out' ? '하원'
+      : ((TKH_META[entry.type] || {}).t || entry.type);
+
+    const html = '' +
+      '<h3>✏️ 기록 날짜 수정</h3>' +
+      '<p class="sheet-desc">' + esc(dog.name) + ' · ' + esc(what) + '<br>' +
+        '지금 기록: ' + esc(M.fmtWhen(entry.at)) + '</p>' +
+      '<div class="rowline" style="gap:6px">' +
+        '<input class="input" id="log-date" type="date" value="' + esc(localDateValue(entry.at)) + '" style="flex:1">' +
+        '<input class="input" id="log-time" type="time" value="' + esc(localTimeValue(entry.at)) + '" style="flex:0 0 112px">' +
+      '</div>' +
+      '<p class="mini" style="margin:2px 2px 0">날짜·시간만 바뀌고 횟수권은 그대로예요. (지금 ' + dog.tickets + '회)</p>' +
+      '<div class="sheet-actions">' +
+        '<button class="btn btn--ghost" data-act="del">기록 삭제</button>' +
+        '<button class="btn btn--ghost" data-act="close">닫기</button>' +
+        '<button class="btn btn--primary" data-act="save" style="flex:1.3">저장</button>' +
+      '</div>';
+
+    const sheet = M.openSheet(html);
+    sheet.body.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'close') { sheet.close(); return; }
+      if (b.dataset.act === 'save') {
+        const iso = pickLocalISO(($('#log-date', sheet.body) || {}).value, ($('#log-time', sheet.body) || {}).value);
+        if (!iso) { M.toast('날짜와 시간을 확인해 주세요', { tone: 'warn' }); return; }
+        if (iso === entry.at) { sheet.close(); M.toast('바뀐 날짜가 없어요'); return; }
+        entry.at = iso;          // at만 바꿉니다 — type·n·id·tickets는 건드리지 않아요
+        M.persist();
+        render();
+        pushNow();
+        sheet.close();
+        M.toast('기록을 ' + M.fmtWhen(iso) + ' 기록으로 고쳤어요', { tone: 'ok' });
+        return;
+      }
+      if (b.dataset.act === 'del') {
+        const back = entry.type === 'in'
+          ? ' 횟수권 ' + (Math.abs(Math.round(Number(entry.n) || 1)) || 1) + '회도 함께 되돌아가요.'
+          : entry.type === 'charge' ? ' 충전 ' + n + '회도 함께 취소돼요.' : '';
+        if (!confirm(what + ' 기록을 삭제할까요?' + back)) return;
+        M.undoTicket(dog, entry.id);
+        render();
+        pushNow();
+        sheet.close();
+        M.toast('기록을 삭제했어요');
+      }
+    });
+  }
+
+  /* ---------------- 지난 날짜로 등원 ---------------- */
+  function openPastCheckIn(dog) {
+    const now = new Date();
+    const html = '' +
+      '<h3>🗓 ' + esc(dog.name) + ' 지난 등원</h3>' +
+      '<p class="sheet-desc">등원했던 날짜와 시각을 골라 기록해요. 횟수권이 <b>1회 차감</b>되고 문자는 보내지 않아요.</p>' +
+      '<div class="rowline" style="gap:6px">' +
+        '<input class="input" id="past-date" type="date" value="' + esc(M.todayKey()) + '" style="flex:1">' +
+        '<input class="input" id="past-time" type="time" value="' + M.p2(now.getHours()) + ':' + M.p2(now.getMinutes()) + '" style="flex:0 0 112px">' +
+      '</div>' +
+      '<p class="mini" style="margin:2px 2px 0">지금 남은 횟수권 ' + dog.tickets + '회</p>' +
+      '<div class="sheet-actions">' +
+        '<button class="btn btn--ghost" data-act="close">닫기</button>' +
+        '<button class="btn btn--primary" data-act="save" style="flex:1.4">기록</button>' +
+      '</div>';
+
+    const sheet = M.openSheet(html);
+    sheet.body.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'close') { sheet.close(); return; }
+      if (b.dataset.act === 'save') {
+        const iso = pickLocalISO(($('#past-date', sheet.body) || {}).value, ($('#past-time', sheet.body) || {}).value);
+        if (!iso) { M.toast('날짜와 시간을 확인해 주세요', { tone: 'warn' }); return; }
+        if (dog.tickets <= 0) {
+          sheet.close();
+          setTimeout(() => openPastConfirm(dog, iso), 240);
+          return;
+        }
+        sheet.close();
+        commitPastCheckIn(dog, iso);
+      }
+    });
+  }
+
+  // 잔여 0회 이하에서 한 번만 묻는 확인 시트 (onCheckIn의 충전 권유 흐름과는 따로 둔다)
+  function openPastConfirm(dog, iso) {
+    const html = '' +
+      '<h3>' + esc(dog.name) + ' 횟수권이 ' + dog.tickets + '회예요</h3>' +
+      '<p class="sheet-desc">그래도 기록하면 1회 차감되어 <b>' + (dog.tickets - 1) + '회</b>가 됩니다.</p>' +
+      '<div class="sheet-actions">' +
+        '<button class="btn btn--ghost" data-act="cancel">닫기</button>' +
+        '<button class="btn btn--primary" data-act="ok">그래도 기록</button>' +
+      '</div>';
+    const sheet = M.openSheet(html);
+    sheet.body.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'cancel') { sheet.close(); return; }
+      if (b.dataset.act === 'ok') { sheet.close(); commitPastCheckIn(dog, iso); }
+    });
+  }
+
+  function commitPastCheckIn(dog, iso) {
+    M.vibrate(14);
+    const entry = { id: M.uid('lg'), type: 'in', at: iso, n: -1, memo: '' };
+    dog.tickets -= 1;
+    dog.log.push(entry);
+    M.persist();
+    render();
+    pushNow();
+    M.toast(dog.name + ' ' + M.fmtWhen(iso) + ' 등원으로 기록 · 남은 ' + dog.tickets + '회', {
+      tone: 'ok', duration: 6000, action: '실행 취소',
+      onAction: () => { M.undoTicket(dog, entry.id); M.toast('지난 등원 기록을 되돌렸어요'); render(); pushNow(); }
+    });
+  }
+
   /* ---------------- 등원 ---------------- */
   function onCheckIn(dog) {
     if (dog.tickets <= 0) {
@@ -2555,9 +2873,10 @@ window.M = (function () {
     showResult(dog, 'in', entry);
     M.toast(dog.name + ' 등원 처리 · 남은 ' + dog.tickets + '회', {
       tone: 'ok', duration: 6000, action: '실행 취소',
-      onAction: () => { M.undoTicket(dog, entry.id); M.toast('등원 기록을 되돌렸어요'); render(); }
+      onAction: () => { M.undoTicket(dog, entry.id); M.toast('등원 기록을 되돌렸어요'); render(); pushNow(); }
     });
     render();
+    pushNow();
     if (M.settings.autoOpenSms) setTimeout(() => launchSms(dog, 'in'), 260);
   }
 
@@ -2589,9 +2908,10 @@ window.M = (function () {
     showResult(dog, 'out', entry);
     M.toast(dog.name + ' 하원 처리 (' + M.fmtTime(entry.at) + ')', {
       tone: 'ok', duration: 6000, action: '실행 취소',
-      onAction: () => { M.undoTicket(dog, entry.id); M.toast('하원 기록을 되돌렸어요'); render(); }
+      onAction: () => { M.undoTicket(dog, entry.id); M.toast('하원 기록을 되돌렸어요'); render(); pushNow(); }
     });
     render();
+    pushNow();
     if (M.settings.autoOpenSms) setTimeout(() => launchSms(dog, 'out'), 260);
   }
 
@@ -2699,6 +3019,7 @@ window.M = (function () {
       M.vibrate(12);
       sheet.close();
       render();
+      pushNow();
       if (withSms) {
         // 충전 결과는 미리보기 시트 상단('이번 충전 +8회 · 총 11회')에 그대로 보이므로 토스트는 띄우지 않는다
         setTimeout(() => openChargeSms(dog, e.n), 260);
@@ -2706,7 +3027,7 @@ window.M = (function () {
       }
       M.toast(dog.name + ' +' + e.n + '회 충전 · 이제 ' + dog.tickets + '회' + (expVal ? ' (~' + expVal.slice(5).replace('-', '/') + ')' : ''), {
         tone: 'ok', action: '실행 취소',
-        onAction: () => { M.undoTicket(dog, e.id); render(); M.toast('충전을 되돌렸어요'); }
+        onAction: () => { M.undoTicket(dog, e.id); render(); pushNow(); M.toast('충전을 되돌렸어요'); }
       });
     };
     sheet.body.addEventListener('click', (ev) => {
@@ -2744,7 +3065,8 @@ window.M = (function () {
       else if (e.type === 'charge') label += ' +' + n;
       else if (e.type === 'expire') label += ' (' + n + ')';
       if (e.memo && e.memo !== meta.t) label += ' · ' + e.memo;
-      return '<div class="log ' + (e.type === 'charge' ? '' : 'minus') + '"><span class="dot"></span>' + esc(label) +
+      return '<div class="log ' + (e.type === 'charge' ? '' : 'minus') + '" data-log="' + esc(e.id) + '" style="cursor:pointer">' +
+        '<span class="dot"></span>' + esc(label) +
         '<span class="when">' + esc(M.fmtWhen(e.at)) + '</span></div>';
     }).join('') || '<p class="mini">기록이 없어요.</p>';
 
@@ -2783,11 +3105,15 @@ window.M = (function () {
         '<span class="cnt">' + dog.tickets + '회 남음 ›</span>' +
       '</button>' +
       '<div class="sec-title" style="margin:16px 4px 6px">최근 기록 <span class="num">' + ((dog.log || []).length) + '건</span></div>' +
+      '<p class="mini" style="margin:0 4px 2px">기록을 누르면 날짜·시간을 고칠 수 있어요.</p>' +
       '<div class="log-list">' + log + '</div>' +
       '<div class="sheet-actions" style="margin-top:14px">' +
         '<button class="btn btn--ghost" data-act="edit" style="flex:0.7">수정</button>' +
         '<button class="btn btn--soft" data-act="charge" style="flex:0.7">충전</button>' +
         '<button class="btn btn--ghost" data-act="charge-sms" style="flex:1.6;font-size:11.5px;padding:0 6px">📩 충전 완료 문자</button>' +
+      '</div>' +
+      '<div class="sheet-actions" style="margin-top:8px">' +
+        '<button class="btn btn--ghost" data-act="past" style="flex:1">🗓 지난 등원</button>' +
       '</div>' +
       '<div class="sheet-actions" style="margin-top:8px">' +
         '<button class="btn btn--primary" data-act="close" style="flex:1">닫기</button>' +
@@ -2799,9 +3125,12 @@ window.M = (function () {
 
     const sheet = M.openSheet(html);
     sheet.body.addEventListener('click', (ev) => {
+      const row = ev.target.closest('[data-log]');
+      if (row) { const lid = row.dataset.log; sheet.close(); setTimeout(() => openLogEdit(dog, lid), 240); return; }
       const b = ev.target.closest('[data-act]');
       if (!b) return;
       if (b.dataset.act === 'close') sheet.close();
+      if (b.dataset.act === 'past') { sheet.close(); setTimeout(() => openPastCheckIn(dog), 240); }
       if (b.dataset.act === 'renew') {
         if (!dog.phone) { openRenewalSms(dog); return; }   // 연락처 없으면 안내 토스트만 (상세창은 그대로)
         sheet.close(); setTimeout(() => openRenewalSms(dog), 240);
@@ -5213,6 +5542,18 @@ window.M = (function () {
     const cloudBlocked = cloud && M.sync.blocked();
     const fileMode = location.protocol === 'file:';
 
+    // 서버 저장 상태 한 줄 — 원장님이 저장 여부를 바로 볼 수 있게
+    const metaEdit = M.state.meta || {};
+    const lastSyncD = metaEdit.lastSync ? new Date(metaEdit.lastSync) : null;
+    const lastSyncMs = Date.parse(metaEdit.lastSync || '') || 0;
+    const pendingSync = (Date.parse(metaEdit.updatedAt || '') || 0) > lastSyncMs + 300;
+    const syncClock = lastSyncD
+      ? M.p2(lastSyncD.getHours()) + ':' + M.p2(lastSyncD.getMinutes()) + ':' + M.p2(lastSyncD.getSeconds())
+      : '';
+    const syncLine = !cloud ? '연결 안 됨'
+      : (!lastSyncD ? '아직 저장 안 됨 — 재시도 중'
+      : '서버 저장: ' + syncClock + (pendingSync ? ' · 저장 대기 중' : ' · 확인 대기 없음'));
+
     el.innerHTML = '' +
       '<div class="sec-title" style="margin-top:4px">매장 정보 <span class="num">동의서에 그대로 들어갑니다</span></div>' +
       '<div class="card" style="padding:14px">' +
@@ -5292,8 +5633,9 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.4 (충전 완료 문자)</dd>' +
+          '<dt>버전</dt><dd>1.5 (등원 날짜 수정)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
+          '<dt>서버 저장</dt><dd style="font-size:12px">' + esc(syncLine) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +
           '<dt>동의서</dt><dd>' + M.consents.length + '건</dd>' +
           '<dt>바로가기 주소</dt><dd style="font-size:11px">' + esc(location.protocol === 'file:' ? '파일로 열림' : location.host) + '</dd>' +
@@ -5630,7 +5972,7 @@ window.M = (function () {
   /* ---------------- 클라우드 자동 당기기 ---------------- */
   // 20초마다 + 폰 화면으로 돌아올 때, 서버가 더 최신이면 받아온다.
   // 편집 중(바텀시트 열림/입력 포커스/아직 안 올린 로컬 변경)에는 건드리지 않는다.
-  const PULL_MS = Math.max(2000, Number(window.__MEONGPLE_PULL_MS) || 20000);
+  const PULL_MS = Math.max(500, Number(window.__MEONGPLE_PULL_MS) || 3000);
   const PULL_TOL = 1000;   // 기기 간 시계 오차 여유
   let pulling = false;
 
@@ -5666,6 +6008,11 @@ window.M = (function () {
     }
     pulling = true;
     try {
+      // ① 경량 확인 — updated_at 한 줄만 받는다. 바뀐 게 없으면 전체 본(약 1.2MB)은 받지 않는다.
+      const st = await M.sync.serverStamp();
+      if (st && st.ok && st.empty) return { ok: true, empty: true };
+      if (st && st.ok && !serverIsNewer(st.updatedAt)) return { ok: true, unchanged: true };
+      // ② 바뀌었거나(또는 확인 실패) 전체 본을 받아 반영 — 기존 동작 그대로
       const r = await M.sync.pullState();
       if (!r || !r.ok || !r.row || !r.row.data) return { ok: false };
       if (!serverIsNewer(r.row.updated_at)) return { ok: true, stale: true };

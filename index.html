@@ -300,7 +300,7 @@ a{color:var(--rose-deep);text-decoration:none}
   width:40px;height:40px;border-radius:50%;flex:0 0 auto;display:grid;place-items:center;
   font-size:17px;background:var(--beige);
 }
-.formcard[data-type="hotel"] .emoji{background:var(--blush)}
+.formcard[data-type="unified"] .emoji{background:var(--blush)}
 .formcard[data-type="beauty"] .emoji{background:#F7EDEE}
 .formcard .fc-body{flex:1;min-width:0}
 .formcard h4{margin:1px 0 3px;font-size:14px;font-weight:600;letter-spacing:-.02em}
@@ -923,7 +923,7 @@ textarea.input{height:auto;min-height:72px;padding:11px 12px;line-height:1.55;re
 .cons-box .cb-head{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
 .cons-box .cb-head em{font-style:normal;font-size:9.5px;font-weight:500;color:var(--muted);margin-left:auto}
 .cons-box .cb-desc{margin:5px 0 9px;font-size:10px;color:var(--muted);line-height:1.5;letter-spacing:0}
-.cons-pick{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.cons-pick{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
 .cons-pick button{height:36px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:10.5px;font-weight:500;color:var(--ink-2);letter-spacing:-.02em}
 .cons-pick button.on{background:var(--ink);color:#fff;border-color:var(--ink);font-weight:600}
 .cons-box .cb-go{display:flex;gap:6px;margin-top:8px}
@@ -1021,7 +1021,7 @@ window.M = (function () {
   'use strict';
 
   const KEY = 'meongple.v1';
-  const VERSION = 1.5;   // 1.5 (등원 날짜 수정) — 저장 payload의 v 표식
+  const VERSION = 1.6;   // 1.6 (동의서 통합) — 저장 payload의 v 표식
 
   const DEFAULT_SETTINGS = {
     storeName: '멍플',
@@ -3156,8 +3156,8 @@ window.M = (function () {
 
   /* ---------------- 동의서 링크 문자로 보내기 ---------------- */
   function openSendLink(dog) {
-    if (M.sendConsentSheet) return M.sendConsentSheet('kindergarten', dog);
-    const base = M.consentLink('kindergarten', dog);
+    if (M.sendConsentSheet) return M.sendConsentSheet('unified', dog);
+    const base = M.consentLink('unified', dog);
     const msg = '[멍플] ' + (dog.guardian || '보호자') + '님, ' + dog.name +
       ' 동의서를 모바일로 작성해 주세요 🐾\n' + base;
     const html = '' +
@@ -4265,7 +4265,7 @@ window.M = (function () {
 </script>
 <script>
 /* ===========================================================
-   consent.js — 동의서 3종 (유치원·호텔·미용) · 전자서명 · 보관함
+   consent.js — 동의서 2종 (유치원·호텔 통합 · 미용) · 전자서명 · 보관함
    =========================================================== */
 (function () {
   'use strict';
@@ -4273,6 +4273,8 @@ window.M = (function () {
   const $ = M.$, $$ = M.$$, esc = M.esc;
 
   /* ---------------- 동의서 원문 ---------------- */
+  const UNIFIED_CLOSE = '유치원 및 호텔 서비스 중 발생할 수 있는 사고에 대해 보호자는 인지를 하고 이해를 했으며 애견 유치원·호텔 서비스를 이용하는 것을 동의합니다.';
+  // 기존에 서명된 kindergarten·hotel 동의서를 그때 받은 원문 그대로 보여줄 때 쓰는 마감 문구
   const KIND_CLOSE = '유치원 서비스중 발생할 수 있는 사고에 대해 보호자는 인지를 하고 이해를 했으며 애견 유치원 서비스를 이용하는 것을 동의합니다.';
   const HOTEL_CLOSE = '호텔 서비스중 발생할 수 있는 사고에 대해 보호자는 인지를 하고 이해를 했으며 애견 호텔 서비스를 이용하는 것을 동의합니다.';
   const BEAUTY_CLOSE = '애견 미용 시 발생할 수 있는 사고와 미용 후 스트레스 증후군에 대해 보호자는 인지를 하고 이해를 했으며 애견 미용 서비스를 이용하는 것을 동의합니다.';
@@ -4289,10 +4291,12 @@ window.M = (function () {
     '동의서 작성일 이후부터 차후 위탁을 이용하시는 모든 기간에 동일하게 적용됨을 확인합니다.'
   ];
 
-  const HOTEL_CLAUSES = [
-    CARE_CLAUSES[0],
-    '위탁자가 위탁 기간 중이나 찾아가실 때 목욕 or 미용을 원하시는 경우에는 별도의 비용이 추가됩니다.'
-  ].concat(CARE_CLAUSES.slice(1));
+  const HOTEL_EXTRA_CLAUSE = '위탁자가 위탁 기간 중이나 찾아가실 때 목욕 or 미용을 원하시는 경우에는 별도의 비용이 추가됩니다.';
+  // 유치원·호텔 통합 조항 — 유치원 9개 조항 사이(2번째 자리)에 호텔 목욕/미용 추가비용 조항을 넣어 10개
+  const UNIFIED_CLAUSES = CARE_CLAUSES.map((t) => ({ text: t }));
+  UNIFIED_CLAUSES.splice(1, 0, { text: HOTEL_EXTRA_CLAUSE });
+  // 기존 hotel 동의서 표시용 (같은 순서 10개)
+  const HOTEL_CLAUSES = [CARE_CLAUSES[0], HOTEL_EXTRA_CLAUSE].concat(CARE_CLAUSES.slice(1));
 
   const BEAUTY_CLAUSES = [
     {
@@ -4320,29 +4324,17 @@ window.M = (function () {
   ];
 
   const FORMS = {
-    kindergarten: {
-      key: 'kindergarten',
-      label: '유치원 동의서',
-      short: '유치원',
+    unified: {
+      key: 'unified',
+      label: '유치원·호텔 동의서',
+      short: '유치원·호텔',
       emoji: '🏫',
-      chip: '유치원',
-      desc: '일일 유치원 등원 전 1회 작성',
+      chip: '유치원·호텔',
+      desc: '유치원 등원·호텔 이용 전 1회 작성',
       note: '* 기기 환경에 따라 다르게 보일 수 있습니다.',
       intro: null,
-      clauses: CARE_CLAUSES.map((t) => ({ text: t })),
-      closing: KIND_CLOSE
-    },
-    hotel: {
-      key: 'hotel',
-      label: '호텔 동의서',
-      short: '호텔',
-      emoji: '🏨',
-      chip: '호텔',
-      desc: '호텔링(위탁) 이용 전 1회 작성',
-      note: '* 기기 환경에 따라 다르게 보일 수 있습니다.',
-      intro: null,
-      clauses: HOTEL_CLAUSES.map((t) => ({ text: t })),
-      closing: HOTEL_CLOSE
+      clauses: UNIFIED_CLAUSES,
+      closing: UNIFIED_CLOSE
     },
     beauty: {
       key: 'beauty',
@@ -4358,7 +4350,33 @@ window.M = (function () {
     }
   };
 
-  const TYPE_ORDER = ['kindergarten', 'hotel', 'beauty'];
+  const TYPE_ORDER = ['unified', 'beauty'];
+
+  // 예전에 서명돼 저장된 동의서(type: 'kindergarten' | 'hotel')는 그때 받은 원문 양식 그대로 보관함·상세·인쇄에 보여준다.
+  const LEGACY_FORMS = {
+    kindergarten: {
+      key: 'kindergarten', label: '유치원 동의서', short: '유치원·호텔', emoji: '🏫', chip: '유치원·호텔',
+      note: '* 기기 환경에 따라 다르게 보일 수 있습니다.', intro: null, legacy: true,
+      clauses: CARE_CLAUSES.map((t) => ({ text: t })), closing: KIND_CLOSE
+    },
+    hotel: {
+      key: 'hotel', label: '호텔 동의서', short: '유치원·호텔', emoji: '🏨', chip: '유치원·호텔',
+      note: '* 기기 환경에 따라 다르게 보일 수 있습니다.', intro: null, legacy: true,
+      clauses: HOTEL_CLAUSES.map((t) => ({ text: t })), closing: HOTEL_CLOSE
+    }
+  };
+
+  // 새로 보내는 동의서 종류 — 미용 외에는 모두 통합(유치원·호텔). 예전 링크·호출의 kindergarten/hotel도 통합으로 연다.
+  function normType(type) { return type === 'beauty' ? 'beauty' : 'unified'; }
+  // 저장된 동의서 1건에 맞는 양식 — 기존 kindergarten/hotel 기록은 원문 그대로, 나머지는 통합
+  function formForRecord(r) {
+    const t = r && r.type;
+    if (t === 'beauty') return FORMS.beauty;
+    if (t === 'unified') return FORMS.unified;
+    if (LEGACY_FORMS[t]) return LEGACY_FORMS[t];
+    return FORMS.unified;
+  }
+  function chipClsOf(r) { return (r && (r.type === 'beauty' || r.type === 'hotel')) ? r.type : ''; }
 
   function clauseHtml(c, i) {
     const body = typeof c === 'string' ? c : c.text;
@@ -4406,7 +4424,7 @@ window.M = (function () {
     const url = new URL(location.href);
     const params = new URLSearchParams();
     params.set('mode', 'consent');
-    params.set('type', type);
+    params.set('type', normType(type));
     if (dog) {
       if (dog.name) params.set('n', dog.name);
       if (dog.guardian) params.set('g', dog.guardian);
@@ -4422,7 +4440,7 @@ window.M = (function () {
 
   /* ---------------- 보낼 문자 문구 · 보내기 시트 ---------------- */
   function consentMessage(type, dog) {
-    const t = FORMS[type] ? type : 'kindergarten';
+    const t = normType(type);
     const d = dog || {};
     const link = consentLink(t, d);
     const msg = '[' + (M.settings.storeName || '멍플') + '] ' +
@@ -4432,14 +4450,16 @@ window.M = (function () {
   }
 
   function sendConsentSheet(type, dog) {
-    const m = consentMessage(type, dog);
+    let cur = normType(type);
     const phone = dog && dog.phone ? dog.phone : '';
     const sheet = M.openSheet('' +
-      '<h3>📝 ' + (dog && dog.name ? esc(dog.name) + ' ' : '') + m.label + '</h3>' +
-      '<p class="sheet-desc">' +
-        (phone ? esc(M.phonePretty(phone)) + '로 보내면 보호자가 바로 서명할 수 있어요.' : '연락처가 없어 링크만 복사할 수 있어요.') +
-      '</p>' +
-      '<div class="bubble" style="font-size:11.5px">' + esc(m.msg) + '</div>' +
+      '<h3>📝 ' + (dog && dog.name ? esc(dog.name) + ' ' : '') + '동의서 보내기</h3>' +
+      '<p class="sheet-desc" id="scs-desc"></p>' +
+      '<div class="cons-pick" id="scs-pick" style="grid-template-columns:repeat(2,1fr);margin-bottom:10px">' +
+        '<button type="button" data-scs="unified">🏫 유치원·호텔</button>' +
+        '<button type="button" data-scs="beauty">✂️ 미용</button>' +
+      '</div>' +
+      '<div class="bubble" style="font-size:11.5px" id="scs-msg"></div>' +
       '<div class="sheet-actions">' +
         '<button class="btn btn--ghost" data-csd="copy">문구 복사</button>' +
         (phone ? '<button class="btn btn--primary" data-csd="sms" style="flex:1.4">📩 문자 보내기</button>' : '') +
@@ -4449,9 +4469,21 @@ window.M = (function () {
       '</div>' +
       '<p class="mini" style="text-align:center">문자앱이 열리면 받는 사람과 내용을 확인하고 전송만 눌러주세요.</p>'
     );
+    const paint = () => {
+      const m = consentMessage(cur, dog);
+      const desc = $('#scs-desc', sheet.body);
+      const msgEl = $('#scs-msg', sheet.body);
+      if (desc) desc.textContent = phone ? M.phonePretty(phone) + '로 보내면 보호자가 바로 서명할 수 있어요.' : '연락처가 없어 링크만 복사할 수 있어요.';
+      if (msgEl) msgEl.textContent = m.msg;
+      $$('#scs-pick button', sheet.body).forEach((x) => x.classList.toggle('on', x.dataset.scs === cur));
+    };
+    paint();
     sheet.body.addEventListener('click', async (ev) => {
+      const t = ev.target.closest('[data-scs]');
+      if (t) { cur = normType(t.dataset.scs); paint(); return; }
       const b = ev.target.closest('[data-csd]');
       if (!b) return;
+      const m = consentMessage(cur, dog);
       if (b.dataset.csd === 'copy') {
         const ok = await M.copyText(m.msg);
         M.toast(ok ? '동의서 문구를 복사했어요' : '복사 실패 — 길게 눌러 복사해 주세요', { tone: ok ? 'ok' : 'warn' });
@@ -4477,7 +4509,7 @@ window.M = (function () {
       (fileMode
         ? '<div class="card" style="background:var(--amber-soft);border:0"><p style="font-weight:700;color:#6B4A05">⚠️ 지금은 파일로 열려 있어 링크가 <b>file://</b>로 만들어져요. 보호자에게 보내려면 Vercel·Cloudflare Pages 같은 곳에 먼저 올려주세요. (호스팅 방법은 README 참고)</p></div>'
         : '') +
-      '<div class="sec-title" style="margin-top:4px">보낼 동의서 <span class="num">3종</span></div>' +
+      '<div class="sec-title" style="margin-top:4px">보낼 동의서 <span class="num">' + TYPE_ORDER.length + '종</span></div>' +
       '<div class="form-grid">' +
         TYPE_ORDER.map((k) => {
           const f = FORMS[k];
@@ -4508,12 +4540,12 @@ window.M = (function () {
       '</div>' +
       (recs.length
         ? '<div class="rec-list">' + recs.map((r) => {
-            const f = FORMS[r.type] || FORMS.kindergarten;
+            const f = formForRecord(r);
             return '' +
               '<button class="rec" data-cact="open" data-id="' + r.id + '">' +
                 (r.sig ? '<img class="sigthumb" src="' + r.sig + '" alt="서명">' : '<span class="sigthumb" style="display:grid;place-items:center;color:#C9CFC2">✍️</span>') +
                 '<span class="rec-b">' +
-                  '<span class="t1">' + esc(r.dogName || '(이름 없음)') + ' <span class="chip ' + r.type + '">' + f.short + '</span></span>' +
+                  '<span class="t1">' + esc(r.dogName || '(이름 없음)') + ' <span class="chip ' + chipClsOf(r) + '">' + f.short + '</span></span>' +
                   '<span class="t2">' + esc(r.guardian || '') + ' · ' + esc(M.fmtWhen(r.at)) + '</span>' +
                 '</span>' +
                 '<span class="chev">›</span>' +
@@ -4595,9 +4627,9 @@ window.M = (function () {
   function openRecord(id) {
     const r = M.consentById(id);
     if (!r) return;
-    const f = FORMS[r.type] || FORMS.kindergarten;
+    const f = formForRecord(r);
     const sheet = M.openSheet('' +
-      '<h3>' + f.emoji + ' ' + f.label + '</h3>' +
+      '<h3>' + f.emoji + ' ' + f.label + (f.legacy ? ' <span class="chip">기존 양식</span>' : '') + '</h3>' +
       '<p class="sheet-desc">' + esc(r.dogName || '') + ' · ' + esc(r.guardian || '') + ' · ' + esc(M.fmtWhen(r.at)) + '</p>' +
       '<div class="card" style="box-shadow:none;border:1px solid var(--line);padding:14px">' +
         '<div class="doc-info" style="margin:0 0 10px;padding:12px">' +
@@ -4639,7 +4671,7 @@ window.M = (function () {
 
   /* ---------------- 인쇄 / PDF ---------------- */
   function printRecord(r) {
-    const f = FORMS[r.type] || FORMS.kindergarten;
+    const f = formForRecord(r);
     const s = (r.store && r.store.storeName) ? r.store : M.settings;
     const root = $('#print-root');
     root.innerHTML = '' +
@@ -4671,7 +4703,7 @@ window.M = (function () {
 
   /* ---------------- 고객: 동의서 작성 화면 ---------------- */
   function renderCustomer(params) {
-    const type = FORMS[params.type] ? params.type : 'kindergarten';
+    const type = normType(params.type);   // 옛 링크(?type=hotel·kindergarten)도 통합 양식으로 연다
     const f = FORMS[type];
     const preview = params.preview === '1' || params.preview === 'true';
     const root = $('#customer');
@@ -5289,8 +5321,7 @@ window.M = (function () {
         '<p class="cb-desc">보낼 동의서를 고르면 저장할 때 보호자 번호로 문자를 바로 열어드려요. (이미 쓴 고객은 안 보냄)</p>' +
         '<div class="cons-pick" id="e-consent">' +
           '<button type="button" data-c="none" class="on">안 보냄</button>' +
-          '<button type="button" data-c="kindergarten">🏫 유치원</button>' +
-          '<button type="button" data-c="hotel">🏨 호텔</button>' +
+          '<button type="button" data-c="unified">🏫 유치원·호텔</button>' +
           '<button type="button" data-c="beauty">✂️ 미용</button>' +
         '</div>' +
         '<div class="cb-go">' +
@@ -5633,7 +5664,7 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.5 (등원 날짜 수정)</dd>' +
+          '<dt>버전</dt><dd>1.6 (동의서 통합)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
           '<dt>서버 저장</dt><dd style="font-size:12px">' + esc(syncLine) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +
@@ -5878,7 +5909,7 @@ window.M = (function () {
     c.hidden = false;
     document.body.classList.add('customer-mode');
     M.renderCustomerConsent({
-      type: params.get('type') || 'kindergarten',
+      type: params.get('type') || 'unified',
       preview: params.get('preview') || '',
       n: params.get('n') || '',
       g: params.get('g') || '',

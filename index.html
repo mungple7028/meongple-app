@@ -732,10 +732,10 @@ textarea.input{height:auto;min-height:72px;padding:11px 12px;line-height:1.55;re
 .cal-dow .sun{color:#C97F8E}
 .cal-dow .sat{color:#8B9BB0}
 .cal-body{display:block;padding-top:2px}
-.cal-wk{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;padding:2px 0 4px}
+.cal-wk{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;padding:4px 0 6px}
 .cal-wk + .cal-wk{border-top:1px solid var(--line-2)}
 .cal-d{
-  height:25px;display:flex;align-items:flex-start;justify-content:center;padding-top:3px;
+  height:30px;display:flex;align-items:flex-start;justify-content:center;padding-top:4px;
   border-radius:7px;min-width:0;
 }
 .cal-d .n{font-size:11.5px;font-weight:500;color:var(--ink-2);font-variant-numeric:tabular-nums;line-height:1}
@@ -748,17 +748,16 @@ textarea.input{height:auto;min-height:72px;padding:11px 12px;line-height:1.55;re
 .cal-d.sel .n{font-weight:700;color:var(--ink)}
 .cal-d.sel.today .n{color:#fff}
 .cal-bar{
-  height:16px;margin:0 1px 2px;border-radius:4px;display:flex;align-items:center;gap:2px;
-  padding:0 3px;overflow:hidden;font-size:9px;font-weight:600;letter-spacing:-.02em;line-height:1;text-align:left;
+  height:18px;margin:0 1px 3px;border-radius:5px;display:flex;align-items:center;gap:2px;
+  padding:0 4px;overflow:hidden;font-size:9.5px;font-weight:600;letter-spacing:-.02em;line-height:1;text-align:left;
 }
-.cal-bar .bi{font-size:8px;line-height:1;flex:0 0 auto}
+.cal-bar .bi{font-size:9px;line-height:1;flex:0 0 auto}
 .cal-bar .bt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .cal-bar.due{background:#FBE1E6;color:#A8445A;box-shadow:inset 0 0 0 1px #F5CAD3}
 .cal-bar.paid{background:#ECF1E6;color:#5F6E52;box-shadow:inset 0 0 0 1px #DEE7D4}
 .cal-bar.unset{background:#F2ECE6;color:#8A7A72;box-shadow:inset 0 0 0 1px #E8DED4}
 .cal-bar.cut-l{border-top-left-radius:0;border-bottom-left-radius:0}
 .cal-bar.cut-r{border-top-right-radius:0;border-bottom-right-radius:0}
-.cal-plus{font-size:9px;font-weight:500;color:var(--muted);padding:0 4px 1px;letter-spacing:0}
 .cal-foot{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 3px 1px;border-top:1px solid var(--line-2);margin-top:2px;font-size:9px;color:var(--muted);letter-spacing:0}
 .cal-foot .lg{display:inline-flex;align-items:center;gap:3px}
 .cal-foot .dot{width:7px;height:7px;border-radius:2px;display:inline-block}
@@ -1021,7 +1020,7 @@ window.M = (function () {
   'use strict';
 
   const KEY = 'meongple.v1';
-  const VERSION = 1.6;   // 1.6 (동의서 통합) — 저장 payload의 v 표식
+  const VERSION = 1.7;   // 1.7 (호텔 달력 확장) — 저장 payload의 v 표식
 
   const DEFAULT_SETTINGS = {
     storeName: '멍플',
@@ -3596,7 +3595,10 @@ window.M = (function () {
     daycare: { key: 'daycare', label: '일일유치원', emoji: '🎒', cls: 'daycare' }
   };
   const DOW = ['일', '월', '화', '수', '목', '금', '토'];
-  const MAX_LANES = 4;
+  // 주간 행 높이 계산용 (CSS .cal-d height / .cal-wk padding / .cal-bar height+margin 과 맞춤)
+  const CAL_WEEK_HEAD = 30;
+  const CAL_WEEK_PAD = 10;
+  const CAL_LANE_H = 21;
 
   /* ---------------- 작은 유틸 ---------------- */
   const pad = (n) => String(n).padStart(2, '0');
@@ -3734,7 +3736,7 @@ window.M = (function () {
       sg.lane = lane;
     });
 
-    const bars = segs.filter((sg) => sg.lane < MAX_LANES).map((sg) => {
+    const bars = segs.map((sg) => {
       const c = catOf(sg.b);
       const cls = sg.st === 'paid' ? 'paid' : sg.st === 'unset' ? 'unset' : 'due';
       const cutL = sg.si === 0 && sg.b.startDate < first ? ' cut-l' : '';
@@ -3745,10 +3747,10 @@ window.M = (function () {
         '<span class="bi">' + c.emoji + '</span><span class="bt">' + esc(sg.b.dogName || '이름 없음') + '</span></button>';
     }).join('');
 
-    const hidden = segs.filter((sg) => sg.lane >= MAX_LANES).length;
-    return '<div class="cal-wk">' + cells + bars +
-      (hidden ? '<div class="cal-plus" style="grid-column:1 / -1;grid-row:' + (MAX_LANES + 2) + '">+' + hidden + '개 더</div>' : '') +
-      '</div>';
+    // 예약이 몇 줄 겹치든 전부 펼쳐 보여준다 — 주간 행 높이는 실제 레인 수에 맞춰 커진다
+    const laneCount = lanes.length;
+    const weekMinH = CAL_WEEK_HEAD + CAL_WEEK_PAD + laneCount * CAL_LANE_H;
+    return '<div class="cal-wk" data-lanes="' + laneCount + '" style="min-height:' + weekMinH + 'px">' + cells + bars + '</div>';
   }
 
   /* ---------------- 미수금 알림 ---------------- */
@@ -5664,7 +5666,7 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.6 (동의서 통합)</dd>' +
+          '<dt>버전</dt><dd>1.7 (호텔 달력 확장)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
           '<dt>서버 저장</dt><dd style="font-size:12px">' + esc(syncLine) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +

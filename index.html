@@ -396,6 +396,9 @@ textarea.input{height:auto;min-height:72px;padding:11px 12px;line-height:1.55;re
   font-size:13px;font-weight:500;color:var(--ink-2);letter-spacing:0;
 }
 .seg button.on{background:var(--ink);color:#fff;border-color:var(--ink);font-weight:600}
+.field > label.regno-none{display:flex;align-items:center;gap:8px;margin:8px 1px 0;font-size:12.5px;font-weight:500;color:var(--ink-2);letter-spacing:0;cursor:pointer}
+.field > label.regno-none input{width:17px;height:17px;margin:0;accent-color:#7E3B4C;flex:0 0 auto}
+.input:disabled{background:#F3EEE9;color:#8C837D}
 .hint{font-size:10.5px;color:var(--muted);font-weight:400;margin:6px 1px 0;letter-spacing:0}
 
 /* ---------- 동의서 문서 ---------- */
@@ -1020,7 +1023,7 @@ window.M = (function () {
   'use strict';
 
   const KEY = 'meongple.v1';
-  const VERSION = 1.8;   // 1.8 (동의서 하얀 화면 수정) — 저장 payload의 v 표식
+  const VERSION = 1.9;   // 1.9 (동의서 동물등록번호 모름 체크) — 저장 payload의 v 표식
 
   const DEFAULT_SETTINGS = {
     storeName: '멍플',
@@ -4757,7 +4760,8 @@ window.M = (function () {
           '<div class="field"><label>중성화 여부</label>' +
             '<div class="seg" id="c-neut"><button type="button" data-v="O">O (했음)</button><button type="button" data-v="X" class="on">X (안 함)</button></div></div>' +
           '<div class="field" style="margin-bottom:0"><label for="c-regno">동물등록번호</label>' +
-            '<input class="input" id="c-regno" placeholder="예: 410-1234-567890" inputmode="numeric"></div>' +
+            '<input class="input" id="c-regno" placeholder="예: 410-1234-567890" inputmode="numeric">' +
+            '<label class="regno-none" for="c-regno-none"><input type="checkbox" id="c-regno-none"><span>동물등록번호를 몰라요 (모름으로 체크)</span></label></div>' +
         '</div>' +
 
         '<div class="clauses">' +
@@ -4801,6 +4805,11 @@ window.M = (function () {
     const agree = $('#c-agree', root);
     agree.addEventListener('click', () => agree.classList.toggle('on'));
 
+    // 동물등록번호 모름 체크: 체크하면 입력칸을 잠그고 '모름'으로 저장한다
+    const regnoInput = $('#c-regno', root);
+    const regnoNone = $('#c-regno-none', root);
+    const regnoUnknown = () => !!(regnoNone && regnoNone.checked);
+
     // 정보 미리보기 실시간 반영
     const fields = ['c-guardian', 'c-phone', 'c-address', 'c-dog', 'c-breed', 'c-birth', 'c-weight', 'c-regno'];
     const syncInfo = () => {
@@ -4813,11 +4822,24 @@ window.M = (function () {
         birth: ($('#c-birth', root) || {}).value,
         weight: ($('#c-weight', root) || {}).value,
         neutered: ($('#c-neut .on', root) || {}).dataset ? $('#c-neut .on', root).dataset.v : 'X',
-        regNo: ($('#c-regno', root) || {}).value
+        regNo: regnoUnknown() ? '모름' : ($('#c-regno', root) || {}).value
       });
     };
     fields.forEach((id) => { const el = $('#' + id, root); if (el) el.addEventListener('input', syncInfo); });
     $('#c-neut', root).addEventListener('click', syncInfo);
+    if (regnoNone) regnoNone.addEventListener('change', () => {
+      if (regnoInput) {
+        if (regnoNone.checked) {
+          regnoInput.value = '';
+          regnoInput.disabled = true;
+          regnoInput.placeholder = '모름';
+        } else {
+          regnoInput.disabled = false;
+          regnoInput.placeholder = '예: 410-1234-567890';
+        }
+      }
+      syncInfo();
+    });
     syncInfo();
 
     const pad = initSigPad($('#c-sigwrap', root), $('#c-sig', root), $('#c-sig-clear', root));
@@ -4858,7 +4880,7 @@ window.M = (function () {
         birth: ($('#c-birth', root) ? $('#c-birth', root).value || '' : '').trim(),
         weight: ($('#c-weight', root) ? $('#c-weight', root).value || '' : '').trim(),
         neutered: $('#c-neut .on', root).dataset.v,
-        regNo: ($('#c-regno', root).value || '').trim(),
+        regNo: regnoUnknown() ? '모름' : ($('#c-regno', root).value || '').trim(),
         sig: pad.trimmedDataURL(),
         at: M.nowISO(),
         store: { storeName: s.storeName, address: s.address, phone: s.phone, bizNo: s.bizNo },
@@ -5666,7 +5688,7 @@ window.M = (function () {
       '<div class="sec-title">앱 정보</div>' +
       '<div class="card" style="padding:14px">' +
         '<dl class="kv" style="margin:0">' +
-          '<dt>버전</dt><dd>1.8 (동의서 하얀 화면 수정)</dd>' +
+          '<dt>버전</dt><dd>1.9 (동의서 동물등록번호 모름 체크)</dd>' +
           '<dt>클라우드 저장</dt><dd>' + (!M.sync.on() ? '연결 안 됨' : (M.sync.cloudReady() ? '확인됨 · 자동 저장 켜짐' : '확인 전 · 서버 덮어쓰기 잠김')) + '</dd>' +
           '<dt>서버 저장</dt><dd style="font-size:12px">' + esc(syncLine) + '</dd>' +
           '<dt>고객</dt><dd>' + M.dogs.length + '명</dd>' +
